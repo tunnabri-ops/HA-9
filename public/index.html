@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HA-9 Studio — HAR to typed API client</title>
+<style>
+  :root { color-scheme: light dark; --border: #8884; --accent: #2563eb; }
+  * { box-sizing: border-box; }
+  body { font-family: system-ui, sans-serif; margin: 0 auto; max-width: 1100px; padding: 24px 16px 48px; line-height: 1.5; }
+  h1 { font-size: 1.6rem; margin-bottom: 4px; }
+  .sub { opacity: .75; margin-top: 0; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 12px 0; }
+  textarea { width: 100%; min-height: 160px; font-family: ui-monospace, monospace; font-size: 12px; padding: 10px; border: 1px solid var(--border); border-radius: 8px; background: transparent; color: inherit; }
+  button, select { padding: 8px 14px; border-radius: 8px; border: 1px solid var(--border); background: transparent; color: inherit; cursor: pointer; font-size: 14px; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  pre { overflow: auto; border: 1px solid var(--border); border-radius: 8px; padding: 14px; font-size: 12.5px; max-height: 560px; }
+  table { border-collapse: collapse; width: 100%; font-size: 14px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); }
+  .warn { border-left: 3px solid #d97706; padding: 6px 10px; margin: 8px 0; }
+  .err { color: #dc2626; }
+  code { font-family: ui-monospace, monospace; }
+</style>
+</head>
+<body>
+<h1>HA-9 Studio</h1>
+<p class="sub">Paste or drop a HAR capture and get a typed API client. Everything runs on this machine — the capture never leaves your browser session with this local server, and credentials are never copied into generated code.</p>
+
+<div class="row">
+  <input type="file" id="file" accept=".har,.json">
+  <button id="demo">Load demo capture</button>
+  <label><input type="checkbox" id="all"> Include non-API requests</label>
+</div>
+<textarea id="har" placeholder="Paste HAR JSON here (DevTools → Network → Save all as HAR with content)"></textarea>
+<div class="row">
+  <button class="primary" id="analyze">Analyze endpoints</button>
+  <select id="lang">
+    <option value="ts">TypeScript</option>
+    <option value="js">JavaScript</option>
+    <option value="py">Python</option>
+    <option value="openapi">OpenAPI 3.1</option>
+    <option value="md">Markdown docs</option>
+  </select>
+  <button id="generate">Generate client</button>
+  <button id="redact">Redact HAR</button>
+  <button id="download" disabled>Download result</button>
+</div>
+<div id="messages"></div>
+<div id="result"></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let lastDownload = null;
+
+function showError(message) {
+  $('messages').innerHTML = '<p class="err"></p>';
+  $('messages').firstChild.textContent = message;
+}
+function showWarnings(warnings) {
+  $('messages').innerHTML = (warnings || []).map(() => '<div class="warn"></div>').join('');
+  [...$('messages').children].forEach((el, i) => { el.textContent = warnings[i]; });
+}
+async function post(path, payload) {
+  const res = await fetch(path, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Request failed');
+  return data;
+}
+function harPayload() {
+  const text = $('har').value.trim();
+  if (!text) throw new Error('Paste a HAR capture first, or load the demo.');
+  return { har: text, all: $('all').checked };
+}
+function setDownload(filename, text) {
+  lastDownload = { filename, text };
+  $('download').disabled = false;
+}
+
+$('file').addEventListener('change', async (event) => {
+  const file = event.target.files[0];
+  if (file) $('har').value = await file.text();
+});
+document.addEventListener('dragover', (e) => e.preventDefault());
+document.addEventListener('drop', async (e) => {
+  e.preventDefault();
+  const file = e.dataTransfer.files[0];
+  if (file) $('har').value = await file.text();
+});
+$('demo').addEventListener('click', async () => {
+  try {
+    const res = await fetch('/api/demo');
+    $('har').value = JSON.stringify(await res.json(), null, 2);
+    showWarnings([]);
+  } catch (err) { showError(err.message); }
+});
+$('analyze').addEventListener('click', async () => {
+  try {
+    const data = await post('/api/analyze', harPayload());
+    showWarnings(data.warnings);
+    const rows = data.endpoints.map((ep) =>
+      `<tr><td>${ep.method}</td><td><code></code></td><td>${ep.count}</td><td>${ep.avgMs ?? '—'}</td><td>${ep.auth || '—'}</td><td><code>${ep.name}()</code></td></tr>`
+    ).join('');
+    $('result').innerHTML = `<p>${data.stats.entries} entries, ${data.stats.requests} API requests, ${data.stats.endpoints} endpoints on ${data.hosts.join(', ') || '—'}.</p>
+      <table><thead><tr><th>Method</th><th>Path</th><th>Seen</th><th>Avg ms</th><th>Auth</th><th>Client method</th></tr></thead><tbody>${rows}</tbody></table>`;
+    [...$('result').querySelectorAll('tbody code')].forEach((el, i) => {
+      if (i % 2 === 0) el.textContent = data.endpoints[i / 2].template;
+    });
+    setDownload('analysis.json', JSON.stringify(data, null, 2));
+  } catch (err) { showError(err.message); }
+});
+$('generate').addEventListener('click', async () => {
+  try {
+    const data = await post('/api/generate', { ...harPayload(), lang: $('lang').value });
+    showWarnings(data.warnings);
+    $('result').innerHTML = '<pre></pre>';
+    $('result').firstChild.textContent = data.code;
+    setDownload(data.filename, data.code);
+  } catch (err) { showError(err.message); }
+});
+$('redact').addEventListener('click', async () => {
+  try {
+    const data = await post('/api/redact', harPayload());
+    showWarnings(['Credentials removed. This copy is the one safe to share.']);
+    const text = JSON.stringify(data, null, 2);
+    $('result').innerHTML = '<pre></pre>';
+    $('result').firstChild.textContent = text;
+    setDownload('redacted.har', text);
+  } catch (err) { showError(err.message); }
+});
+$('download').addEventListener('click', () => {
+  if (!lastDownload) return;
+  const url = URL.createObjectURL(new Blob([lastDownload.text], { type: 'text/plain' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = lastDownload.filename;
+  a.click();
+  URL.revokeObjectURL(url);
+});
+</script>
+</body>
+</html>
